@@ -1,5 +1,9 @@
 //! Package-folder tools: compare custom packs with the official `data_*.it` packs.
 //!
+//! Salts: a replacement does not need the salt of the pack it replaces (Uiscias
+//! packs every mod with one salt and they work). Differences are reported as
+//! information only.
+//!
 //! Load order is inferred, not confirmed: packs appear to load in file-name
 //! order with later packs overriding earlier ones. That is why custom pack
 //! names must start after "d" (after "data_"). Every "wins" or "effective"
@@ -424,6 +428,9 @@ pub fn run_overrides(package_dir: &str, salts: &[String], details: bool) -> Resu
         if !c.case_mismatch.is_empty() {
             println!("  Note: {} paths differ from the official files only in letter case", c.case_mismatch.len());
         }
+        if official > 0 && !s.packs.iter().any(|p| p.official && p.salt.salt == cp.salt.salt) {
+            println!("  WARNING: no current official pack uses this salt; the game may no longer accept it");
+        }
         if !r.conflicts.is_empty() {
             println!("  {} files are also in other custom packs:", r.conflicts.len());
             for k in &r.conflicts {
@@ -610,21 +617,15 @@ pub fn run_verify(
             ck.info("no files replace official files; salt and separators cannot be checked against them".into());
         } else {
             if c.salt_mismatch.is_empty() {
-                ck.pass(format!(
+                ck.info(format!(
                     "same salt as the official packs it replaces: {}",
                     pack_counts(&s.packs, &c.per_pack)
                 ));
             } else {
-                let packs: Vec<String> = c
-                    .salt_mismatch
-                    .keys()
-                    .map(|pi| format!("{} ({})", s.packs[*pi].file_name, s.packs[*pi].salt.label()))
-                    .collect();
-                ck.warn(format!(
-                    "salt differs from {} of {} official packs it replaces: {}. One in-game test was fixed by matching the replaced pack's salt, but many working mods use one salt for everything.",
+                ck.info(format!(
+                    "salt differs from {} of {} official packs it replaces; that is normal (working mod sets use one salt for every pack)",
                     c.salt_mismatch.len(),
-                    c.per_pack.len(),
-                    sample(&packs)
+                    c.per_pack.len()
                 ));
             }
             if !c.separator_mismatch.is_empty() {
@@ -648,6 +649,12 @@ pub fn run_verify(
         }
         if !c.new_files.is_empty() {
             ck.info(format!("{} files are not in any official pack (new files)", c.new_files.len()));
+        }
+        if !s.packs.iter().any(|p| p.salt.salt == found.salt) {
+            ck.warn(format!(
+                "no current official pack uses {}; it may be a salt the game no longer accepts",
+                found.label()
+            ));
         }
         if let Some(note) = failures_note(&s.failures) {
             ck.warn(note);

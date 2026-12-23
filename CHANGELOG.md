@@ -14,10 +14,10 @@
 - Fixed a crash in the encryptor when a write of 1–3 bytes followed a partial 4-byte word, and in the decryptor for the matching read pattern.
 - Replaced the stale encryption tests (4 of 6 failed) with 28 tests covering pack → list → extract round trips, path styles, salt discovery, unsafe paths, truncated and forged packs, safe overwrites, official-pack matching, `verify` and `overrides`. They use a made-up salt.
 - The CLI and GUI share one library crate instead of compiling the modules twice.
-- New `pack --match-official <package folder>`: finds the official `data_*.it` packs holding the mod's files and copies their salt and exact letter case. When the files come from packs with different salts it uses the most common one and lists the rest. Separators still follow `--backslash-paths`.
+- New `pack --match-official <package folder>`: finds the official `data_*.it` packs holding the mod's files and copies their exact letter case and salt (the most common one when they differ). Separators still follow `--backslash-paths`.
 - New `pack --salt-from <pack>`: uses an existing pack's salt and, unless `--backslash-paths` is given, its separators.
-- New `verify` command: checks a finished pack's name, paths, readability and byte-for-byte match with its build folder, and exits with code 1 if any fail. With `--official` it warns when the salt differs from the official packs being replaced and notes separator differences.
-- New `overrides` command: for each custom pack in a package folder, shows which official files it replaces, whether its salt and separators match those packs, and other custom packs that contain the same files (`--details` lists every file).
+- New `verify` command: checks a finished pack's name, paths, readability and byte-for-byte match with its build folder, and exits with code 1 if any fail. With `--official` it reports how the salt and separators compare with the official packs being replaced and warns if no current official pack uses the pack's salt.
+- New `overrides` command: for each custom pack in a package folder, shows which official files it replaces, how its salt and separators compare with those packs, a warning if no official pack uses its salt, and other custom packs that contain the same files (`--details` lists every file).
 - New `extract --official-only`: reads only the official `data_*.it` packs.
 - `list` and `extract` now process folders in file-name order, the inferred load order, so later packs overwrite earlier ones when extracting.
 - `pack` prints the file count, salt label and separator style when it finishes.

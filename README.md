@@ -94,9 +94,9 @@ mabi-pack2 list -i D:\Mabinogi\package
 ```bash
 mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --match-official D:\Mabinogi\package --backslash-paths
 ```
-This finds the official `data_*.it` packs holding each file and copies their salt and exact letter case. If the files come from packs with different salts, it uses the most common salt and lists the others. Path separators follow `--backslash-paths` (packs made on Windows use `\`); official packs store `/`.
+This finds the official `data_*.it` packs holding each file and copies their exact letter case and salt. Path separators follow `--backslash-paths` (packs made on Windows use `\`); official packs store `/`.
 
-Whether the game requires a replacement to use the same salt as the pack it replaces is unclear. In one in-game test a mod was ignored until it was repacked with the replaced pack's salt, but popular mod sets use a single salt for every pack. Matching the salt is the safer choice; official salts can change with game updates, so re-run it after an update.
+A replacement does not need the same salt as the pack it replaces: the Uiscias mod collection packs every mod with one salt, and they work. The salt does need to be one the game accepts; `verify --official` and `overrides` warn when no current official pack uses a mod's salt.
 
 **Pack with the salt (and separators) of an existing pack:**
 ```bash
@@ -107,7 +107,7 @@ mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --salt-from D:\Mabinogi\package\da
 ```bash
 mabi-pack2 verify -i zoom_69.it --build D:\mods\zoom --official D:\Mabinogi\package
 ```
-Checks the file name, that every path is safe and under `data/`, that every file decrypts and decompresses, and that the contents match the build folder byte for byte; any of these failing exits with code 1. With `--official` it also warns when the salt differs from the official packs being replaced and notes separator differences. It can't prove the game will use the pack; that still needs an in-game test.
+Checks the file name, that every path is safe and under `data/`, that every file decrypts and decompresses, and that the contents match the build folder byte for byte; any of these failing exits with code 1. With `--official` it also reports how the salt and separators compare with the official packs being replaced, and warns if no current official pack uses the pack's salt. It can't prove the game will use the pack; that still needs an in-game test.
 
 **See what installed mods replace and where they collide:**
 ```bash

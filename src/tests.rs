@@ -416,7 +416,7 @@ fn salt_from_reads_salt_and_style() {
 }
 
 #[test]
-fn verify_warns_on_salt_and_separators_but_fails_on_changed_bytes() {
+fn verify_accepts_other_salts_and_separators_but_fails_on_changed_bytes() {
     let t = TempDir::new("verify");
     let pkg = fake_package(&t);
     write_tree(&t.path("build"), &[("data/gfx/a.xml", b"mine")]);
@@ -425,7 +425,7 @@ fn verify_warns_on_salt_and_separators_but_fails_on_changed_bytes() {
     pack::run_pack_with_options(&t.s("build"), &good, &opts(PathStyle::Slash)).unwrap();
     assert!(official::run_verify(&good, Some(&t.s("build")), Some(&pkg), &salts()).unwrap());
 
-    // A different salt or separators than the official pack is a warning, not a failure:
+    // A different salt or separators than the official pack is not a failure:
     // working mods commonly differ in both.
     let other_salt = t.path("ewrong_1.it");
     make_pack(&other_salt, OTHER_SALT, &[("data/gfx/a.xml", b"mine", true)]);
