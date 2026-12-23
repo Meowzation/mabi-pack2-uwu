@@ -1,11 +1,6 @@
 use clap::{arg, Command};
-
-mod common;
-mod encryption;
-mod extract;
-mod list;
-mod pack;
-mod salt_discovery;
+use mabi_pack2::{extract, list, pack, salt_discovery};
+use std::collections::HashMap;
 
 fn get_inputs(input: &str) -> Vec<String> {
     let path = std::path::Path::new(input);
@@ -155,19 +150,36 @@ EXAMPLES:
             salt_discovery::get_json_salts().into_iter().next()
         });
 
-        if salt_opt.is_none() {
-            Err(anyhow::Error::msg("No salt provided. A valid salt must be specified via -s or within 'salt_keys.json'."))
-        } else {
-            pack::run_pack_with_salt_and_path_style(
-                matches.value_of("input").unwrap(),
-                matches.value_of("output").unwrap(),
-                matches
-                    .values_of("compress-format")
-                    .map(|e| e.collect())
-                    .unwrap_or(vec![]),
-                salt_opt.as_deref(),
-                matches.is_present("backslash-paths"),
-            )
+        match salt_opt {
+            None => Err(anyhow::Error::msg("No salt provided. A valid salt must be specified via -s or within 'salt_keys.json'.")),
+            Some(salt) => {
+                let opts = pack::PackOptions {
+                    compress_ext: matches
+                        .values_of("compress-format")
+                        .map(|e| e.collect())
+                        .unwrap_or(vec![]),
+                    salt: &salt,
+                    path_style: if matches.is_present("backslash-paths") {
+                        pack::PathStyle::Backslash
+                    } else {
+                        pack::PathStyle::Native
+                    },
+                    renames: HashMap::new(),
+                };
+                let output = matches.value_of("output").unwrap();
+                pack::run_pack_with_options(matches.value_of("input").unwrap(), output, &opts).map(|s| {
+                    println!(
+                        "Packed {} files into {} ({}, {})",
+                        s.files,
+                        output,
+                        salt_discovery::describe_salt(&salt),
+                        opts.path_style.describe()
+                    );
+                    if s.skipped_junk > 0 {
+                        println!("Skipped {} junk files (.DS_Store, ._*, Thumbs.db, desktop.ini)", s.skipped_junk);
+                    }
+                })
+            }
         }
     } else {
         println!("please select a subcommand (type --help to get details)");

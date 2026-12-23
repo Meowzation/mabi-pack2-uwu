@@ -4,17 +4,57 @@ use anyhow::{Context, Error};
 use byte_slice_cast::AsByteSlice;
 use byteorder::{LittleEndian, WriteBytesExt};
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use std::fs::{File, OpenOptions};
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-fn get_rel_path(root_dir: &str, full_path: &str) -> Result<String, Error> {
-    let rel_name = Path::new(full_path).strip_prefix(root_dir).expect(&format!(
-        "strip path error, full:{}, root:{}",
-        full_path, root_dir
-    ));
-    Ok(rel_name.to_string_lossy().into_owned())
+/// Separator used for archive entry names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathStyle {
+    /// The host's separator: `/` on macOS and Linux, `\` on Windows.
+    Native,
+    Slash,
+    Backslash,
+}
+
+impl PathStyle {
+    pub fn describe(&self) -> &'static str {
+        match self {
+            PathStyle::Native => "native separators",
+            PathStyle::Slash => "'/' separators",
+            PathStyle::Backslash => "'\\' separators",
+        }
+    }
+}
+
+pub struct PackOptions<'a> {
+    pub compress_ext: Vec<&'a str>,
+    pub salt: &'a str,
+    pub path_style: PathStyle,
+    /// Exact archive names to use instead, keyed by `common::normalize_name`.
+    pub renames: HashMap<String, String>,
+}
+
+pub struct PackFiles {
+    pub root: PathBuf,
+    /// Paths relative to `root`, in the order they are packed.
+    pub files: Vec<PathBuf>,
+    pub skipped_junk: Vec<PathBuf>,
+}
+
+pub struct PackSummary {
+    pub files: usize,
+    pub skipped_junk: usize,
+}
+
+/// Operating-system clutter that never belongs in a pack.
+pub fn is_junk_file(file_name: &str) -> bool {
+    file_name == ".DS_Store"
+        || file_name.starts_with("._")
+        || file_name.eq_ignore_ascii_case("Thumbs.db")
+        || file_name.eq_ignore_ascii_case("desktop.ini")
 }
 
 fn need_compress(fname: &str, extra_ext_list: &[&str]) -> bool {
@@ -24,41 +64,50 @@ fn need_compress(fname: &str, extra_ext_list: &[&str]) -> bool {
         .any(|ext| fname.ends_with(ext))
 }
 
-fn pack_file(
-    root_dir: &str,
-    rel_path: &str,
-    need_compress: bool,
-) -> Result<(FileEntry, Vec<u8>), Error> {
-    let mut stm = vec![];
-    let mut fp = File::open(Path::new(root_dir).join(rel_path))?;
-    fp.read_to_end(&mut stm)?;
-    let original_size = u32::try_from(stm.len())
-        .map_err(|_| Error::msg(format!("{} is too large for a pack (over 4 GiB)", rel_path)))?;
-    let (raw_stm, flags) = if need_compress {
-        (compress_to_vec_zlib(&stm, 5), 1)
+pub fn archive_name(rel_path: &Path, style: PathStyle) -> String {
+    let join = |sep: &str| {
+        rel_path
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    match style {
+        PathStyle::Native => rel_path.to_string_lossy().into_owned(),
+        PathStyle::Slash => join("/"),
+        PathStyle::Backslash => join("\\"),
+    }
+}
+
+/// Builds the entry for one file's contents (offset and checksum are set when written).
+pub fn encode_entry(name: String, data: Vec<u8>, compress: bool) -> Result<(FileEntry, Vec<u8>), Error> {
+    let original_size = u32::try_from(data.len())
+        .map_err(|_| Error::msg(format!("{} is too large for a pack (over 4 GiB)", name)))?;
+    let (raw, flags) = if compress {
+        (compress_to_vec_zlib(&data, 5), common::FLAG_COMPRESSED)
     } else {
-        (stm, 0)
+        (data, 0)
     };
     Ok((
         FileEntry {
-            name: rel_path.to_owned(),
+            name,
             checksum: 0,
             flags,
             offset: 0,
             original_size,
-            raw_size: raw_stm.len() as u32,
+            raw_size: raw.len() as u32,
             key: [0; 16],
         },
-        raw_stm,
+        raw,
     ))
 }
 
-fn write_header<T>(file_cnt: u32, key: &[u8], wr: &mut T) -> Result<(), Error>
+pub(crate) fn write_header<T>(file_cnt: u32, key: &[u8], wr: &mut T) -> Result<(), Error>
 where
     T: Write,
 {
     const IT_VERSION: u8 = 2;
-    let checksum = file_cnt + IT_VERSION as u32;
+    let checksum = file_cnt.wrapping_add(IT_VERSION as u32);
     let mut enc_stm = encryption::Snow2Encoder::new(key, wr);
     enc_stm.write_u32::<LittleEndian>(checksum)?;
     enc_stm.write_u8(IT_VERSION)?;
@@ -96,7 +145,7 @@ fn pack_requirements_text() -> &'static str {
     "Packing requirements:\n  - Output filename must follow: <name>_<number>.it\n  - <name> must be a single name part (no extra underscores).\n  - <name> must start with a letter after 'd' (for example: e, f, g, ...).\n  - <number> must be 1 to 5 digits (0 to 99999).\n  - Input must be either a folder containing data/ directly, or a parent containing exactly one folder with data/.\n    Valid examples: data/sound/chick.wav or test/data/sound/chick.wav"
 }
 
-fn validate_output_name(output_fname: &str) -> Result<(), Error> {
+pub fn validate_output_name(output_fname: &str) -> Result<(), Error> {
     let final_name = common::get_final_file_name(output_fname)?;
     let lower = final_name.to_ascii_lowercase();
 
@@ -108,7 +157,7 @@ fn validate_output_name(output_fname: &str) -> Result<(), Error> {
         )));
     }
 
-    let stem = final_name.strip_suffix(".it").unwrap_or(&final_name);
+    let stem = &final_name[..final_name.len() - 3];
     let underscore_idx = stem.rfind('_').ok_or_else(|| {
         Error::msg(format!(
             "Invalid output filename '{}'. Missing '_' separator before the number.\n{}",
@@ -156,7 +205,7 @@ fn validate_output_name(output_fname: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn resolve_pack_root(input_folder: &str) -> Result<PathBuf, Error> {
+pub fn resolve_pack_root(input_folder: &str) -> Result<PathBuf, Error> {
     let root = Path::new(input_folder);
     if !root.is_dir() {
         return Err(Error::msg(format!(
@@ -186,74 +235,93 @@ fn resolve_pack_root(input_folder: &str) -> Result<PathBuf, Error> {
 
     Ok(nested_roots.into_iter().next().unwrap())
 }
-pub fn run_pack(
-    input_folder: &str,
-    output_fname: &str,
-    compress_ext: Vec<&str>,
-) -> Result<(), Error> {
-    // Preserve existing CLI behavior by using the built-in default salt (None => KEY_SALT).
-    run_pack_with_salt(input_folder, output_fname, compress_ext, None)
+
+/// Lists the files a build folder would pack, skipping OS clutter such as .DS_Store.
+pub fn collect_pack_files(input_folder: &str) -> Result<PackFiles, Error> {
+    let root = resolve_pack_root(input_folder)?;
+    let mut files = Vec::new();
+    let mut skipped_junk = Vec::new();
+    for entry in WalkDir::new(&root) {
+        let entry = entry.context("traversing dir failed")?;
+        if entry.file_type().is_dir() {
+            continue;
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(&root)
+            .context("traversing dir failed")?
+            .to_path_buf();
+        if is_junk_file(&entry.file_name().to_string_lossy()) {
+            skipped_junk.push(rel);
+        } else {
+            files.push(rel);
+        }
+    }
+    Ok(PackFiles {
+        root,
+        files,
+        skipped_junk,
+    })
 }
 
-/// Variant of run_pack that allows specifying a custom salt.
-/// If salt is None, the built-in default KEY_SALT is used (same as the CLI behavior).
-pub fn run_pack_with_salt(
-    input_folder: &str,
-    output_fname: &str,
-    compress_ext: Vec<&str>,
-    salt: Option<&str>,
-) -> Result<(), Error> {
-    run_pack_with_salt_and_path_style(input_folder, output_fname, compress_ext, salt, false)
+/// Writes a pack from already-encoded entries. `names` must list the entry
+/// names in the same order as `items`; it sizes the entry table up front.
+/// The pack is written next to the target and renamed into place only once
+/// complete, so a failure never leaves a half-written or truncated pack.
+pub fn write_archive<I>(output_fname: &str, salt: &str, names: &[String], items: I) -> Result<(), Error>
+where
+    I: IntoIterator<Item = Result<(FileEntry, Vec<u8>), Error>>,
+{
+    let final_file_name = common::get_final_file_name(output_fname)?;
+    let tmp_path = format!("{}.partial", output_fname);
+    let result = write_archive_to(&tmp_path, &final_file_name, salt, names, items);
+    match result {
+        Ok(()) => fs::rename(&tmp_path, output_fname)
+            .with_context(|| format!("moving the finished pack to {} failed", output_fname)),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp_path);
+            Err(e)
+        }
+    }
 }
 
-/// Variant that can write Windows-style archive entry paths while still reading
-/// files from the host filesystem with native separators.
-pub fn run_pack_with_salt_and_path_style(
-    input_folder: &str,
-    output_fname: &str,
-    compress_ext: Vec<&str>,
-    salt: Option<&str>,
-    backslash_paths: bool,
-) -> Result<(), Error> {
-    validate_output_name(output_fname)?;
-    let pack_root = resolve_pack_root(input_folder)?;
-    let pack_root = pack_root.to_string_lossy().into_owned();
-
-    let file_names: Vec<String> = WalkDir::new(&pack_root)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_type().is_dir())
-        .map(|e| get_rel_path(&pack_root, e.into_path().to_str().unwrap()))
-        .collect::<Result<Vec<String>, Error>>()
-        .context("traversing dir failed")?;
-
-    let entries_size = file_names
+fn write_archive_to<I>(
+    path: &str,
+    final_file_name: &str,
+    salt: &str,
+    names: &[String],
+    items: I,
+) -> Result<(), Error>
+where
+    I: IntoIterator<Item = Result<(FileEntry, Vec<u8>), Error>>,
+{
+    let entries_size = names
         .iter()
         .map(|s| s.encode_utf16().count() * 2 + 40)
         .sum::<usize>();
 
-    let final_file_name = common::get_final_file_name(output_fname)?;
-    let header_off = encryption::gen_header_offset(&final_file_name);
-    let entries_off = encryption::gen_entries_offset(&final_file_name);
-    let salt = common::require_salt(salt)?;
-    let header_key = encryption::gen_header_key_with_salt(&final_file_name, salt);
-    let entries_key = encryption::gen_entries_key_with_salt(&final_file_name, salt);
+    let header_off = encryption::gen_header_offset(final_file_name);
+    let entries_off = encryption::gen_entries_offset(final_file_name);
+    let header_key = encryption::gen_header_key_with_salt(final_file_name, salt);
+    let entries_key = encryption::gen_entries_key_with_salt(final_file_name, salt);
 
     let fs = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open(output_fname)?;
+        .open(path)?;
     let mut stm = BufWriter::new(fs);
 
     let start_content_off = ceil_1024((header_off + entries_off + entries_size) as u64);
     let mut content_off = start_content_off;
-    let mut entries = Vec::<FileEntry>::with_capacity(file_names.len());
-    for name in file_names {
-        let (mut ent, content) = pack_file(&pack_root, &name, need_compress(&name, &compress_ext))
-            .context(format!("packing {} failed", name))?;
-        if backslash_paths {
-            ent.name = ent.name.replace('/', "\\");
+    let mut entries = Vec::<FileEntry>::with_capacity(names.len());
+    for item in items {
+        let (mut ent, content) = item?;
+        if entries.len() >= names.len() || ent.name != names[entries.len()] {
+            return Err(Error::msg(format!(
+                "internal error: entry {} does not match the planned name list",
+                ent.name
+            )));
         }
         stm.seek(SeekFrom::Start(content_off))?;
         stm.write_all(&content)?;
@@ -262,6 +330,9 @@ pub fn run_pack_with_salt_and_path_style(
         content_off = ceil_1024(content_off + ent.raw_size as u64);
         entries.push(ent);
     }
+    if entries.len() != names.len() {
+        return Err(Error::msg("internal error: fewer entries than planned names"));
+    }
 
     stm.seek(SeekFrom::Start((header_off + entries_off) as u64))?;
     write_entries(&entries, &entries_key, &mut stm).context("writing entries failed")?;
@@ -269,5 +340,61 @@ pub fn run_pack_with_salt_and_path_style(
     stm.seek(SeekFrom::Start(header_off as u64))?;
     write_header(entries.len() as u32, &header_key, &mut stm).context("writing header failed")?;
 
+    let file = stm
+        .into_inner()
+        .map_err(|e| Error::msg(format!("flushing pack failed: {}", e)))?;
+    file.sync_all()?;
     Ok(())
+}
+
+pub fn run_pack_with_options(
+    input_folder: &str,
+    output_fname: &str,
+    opts: &PackOptions,
+) -> Result<PackSummary, Error> {
+    validate_output_name(output_fname)?;
+    let files = collect_pack_files(input_folder)?;
+
+    let names: Vec<String> = files
+        .files
+        .iter()
+        .map(|rel| {
+            let name = archive_name(rel, opts.path_style);
+            opts.renames
+                .get(&common::normalize_name(&name))
+                .cloned()
+                .unwrap_or(name)
+        })
+        .collect();
+
+    let root = &files.root;
+    let items = files.files.iter().zip(names.iter()).map(|(rel, name)| {
+        let mut data = vec![];
+        File::open(root.join(rel))
+            .and_then(|mut fp| fp.read_to_end(&mut data))
+            .with_context(|| format!("packing {} failed", name))?;
+        encode_entry(name.clone(), data, need_compress(name, &opts.compress_ext))
+    });
+    write_archive(output_fname, opts.salt, &names, items)?;
+
+    Ok(PackSummary {
+        files: names.len(),
+        skipped_junk: files.skipped_junk.len(),
+    })
+}
+
+/// Packs with native separators; used by the GUI.
+pub fn run_pack_with_salt(
+    input_folder: &str,
+    output_fname: &str,
+    compress_ext: Vec<&str>,
+    salt: Option<&str>,
+) -> Result<(), Error> {
+    let opts = PackOptions {
+        compress_ext,
+        salt: common::require_salt(salt)?,
+        path_style: PathStyle::Native,
+        renames: HashMap::new(),
+    };
+    run_pack_with_options(input_folder, output_fname, &opts).map(|_| ())
 }

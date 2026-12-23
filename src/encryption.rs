@@ -177,6 +177,12 @@ impl<'a, T: Write> Snow2Encoder<'a, T> {
 impl<'a, T: Write> Write for Snow2Encoder<'a, T> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let need_writing_len = buf.len() + self.left_buffer_len;
+        // Not enough for a whole 4-byte word yet: keep buffering.
+        if need_writing_len < 4 {
+            self.left_buffer[self.left_buffer_len..need_writing_len].copy_from_slice(buf);
+            self.left_buffer_len = need_writing_len;
+            return Ok(buf.len());
+        }
         let enc_block_len = need_writing_len & 0usize.wrapping_sub(4);
         let new_aligned_vec: Vec<u8>;
         let enc_block = if self.left_buffer_len != 0 {

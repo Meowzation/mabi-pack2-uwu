@@ -6,12 +6,7 @@ use eframe::{egui, NativeOptions};
 use rfd::FileDialog;
 use regex::Regex;
 
-mod common;
-mod encryption;
-mod extract;
-mod list;
-mod pack;
-mod salt_discovery;
+use mabi_pack2::{extract, list, pack, salt_discovery};
 
 struct MabiPackGuiApp {
     package_folder: String,
