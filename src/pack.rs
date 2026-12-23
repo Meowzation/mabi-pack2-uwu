@@ -32,7 +32,8 @@ fn pack_file(
     let mut stm = vec![];
     let mut fp = File::open(Path::new(root_dir).join(rel_path))?;
     fp.read_to_end(&mut stm)?;
-    let original_size = stm.len();
+    let original_size = u32::try_from(stm.len())
+        .map_err(|_| Error::msg(format!("{} is too large for a pack (over 4 GiB)", rel_path)))?;
     let (raw_stm, flags) = if need_compress {
         (compress_to_vec_zlib(&stm, 5), 1)
     } else {
@@ -44,7 +45,7 @@ fn pack_file(
             checksum: 0,
             flags,
             offset: 0,
-            original_size: original_size as u32,
+            original_size,
             raw_size: raw_stm.len() as u32,
             key: [0; 16],
         },
@@ -73,7 +74,7 @@ where
     entries
         .iter()
         .map(|ent| -> Result<(), Error> {
-            let u16_str: Vec<u16> = ent.name.chars().map(|c| c as u32 as u16).collect();
+            let u16_str: Vec<u16> = ent.name.encode_utf16().collect();
             enc_stm.write_u32::<LittleEndian>(u16_str.len() as u32)?;
             enc_stm.write_all(u16_str.as_byte_slice())?;
             enc_stm.write_u32::<LittleEndian>(ent.checksum)?;
@@ -228,12 +229,13 @@ pub fn run_pack_with_salt_and_path_style(
 
     let entries_size = file_names
         .iter()
-        .map(|s| s.chars().count() * 2 + 40)
+        .map(|s| s.encode_utf16().count() * 2 + 40)
         .sum::<usize>();
 
     let final_file_name = common::get_final_file_name(output_fname)?;
     let header_off = encryption::gen_header_offset(&final_file_name);
     let entries_off = encryption::gen_entries_offset(&final_file_name);
+    let salt = common::require_salt(salt)?;
     let header_key = encryption::gen_header_key_with_salt(&final_file_name, salt);
     let entries_key = encryption::gen_entries_key_with_salt(&final_file_name, salt);
 
@@ -256,7 +258,7 @@ pub fn run_pack_with_salt_and_path_style(
         stm.seek(SeekFrom::Start(content_off))?;
         stm.write_all(&content)?;
         ent.offset = ((content_off - start_content_off) / 1024) as u32;
-        ent.checksum = ent.offset + ent.raw_size + ent.original_size + ent.flags;
+        ent.checksum = common::entry_checksum(&ent);
         content_off = ceil_1024(content_off + ent.raw_size as u64);
         entries.push(ent);
     }

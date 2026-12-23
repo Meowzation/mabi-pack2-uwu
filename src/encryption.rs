@@ -1,9 +1,8 @@
 use byteorder::{LittleEndian, ReadBytesExt, WriteBytesExt};
 use std::io::{self, Cursor, Read, Write};
 
-pub fn gen_header_key_with_salt(name: &str, salt: Option<&str>) -> Vec<u8> {
-    let salt_to_use = salt.expect("Missing encryption salt! Ensure 'salt_keys.json' exists.");
-    let input: Vec<u16> = (name.to_ascii_lowercase() + salt_to_use)
+pub fn gen_header_key_with_salt(name: &str, salt: &str) -> Vec<u8> {
+    let input: Vec<u16> = (name.to_ascii_lowercase() + salt)
         .encode_utf16()
         .collect();
     (0..128)
@@ -17,9 +16,8 @@ pub fn gen_header_offset(name: &str) -> usize {
     sum % 312 + 30
 }
 
-pub fn gen_entries_key_with_salt(name: &str, salt: Option<&str>) -> Vec<u8> {
-    let salt_to_use = salt.expect("Missing encryption salt! Ensure 'salt_keys.json' exists.");
-    let input: Vec<u16> = (name.to_ascii_lowercase() + salt_to_use)
+pub fn gen_entries_key_with_salt(name: &str, salt: &str) -> Vec<u8> {
+    let input: Vec<u16> = (name.to_ascii_lowercase() + salt)
         .encode_utf16()
         .collect();
     let len = input.len();
@@ -93,6 +91,17 @@ impl<'a, T: Read> Snow2Decoder<'a, T> {
 
 impl<'a, T: Read> Read for Snow2Decoder<'a, T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        // Serve small reads from the bytes left over from the last decoded word.
+        if buf.len() <= self.left_buffer_len {
+            let n = buf.len();
+            buf.copy_from_slice(&self.left_buffer[..n]);
+            self.left_buffer.copy_within(n..self.left_buffer_len, 0);
+            self.left_buffer_len -= n;
+            return Ok(n);
+        }
         let new_reading_len = buf.len() - self.left_buffer_len;
         let dec_block_len = (new_reading_len + 3) & 0usize.wrapping_sub(4);
         let mut ori_buff = vec![0u8; dec_block_len];
@@ -217,22 +226,13 @@ impl<'a, T: Write> Drop for Snow2Encoder<'a, T> {
 mod tests {
     use super::*;
 
+    // Not a real game salt: tests must never carry salts from salt_keys.json.
+    const TEST_SALT: &str = "not-a-real-salt";
+
     #[test]
     fn header_offset() {
         let off = gen_header_offset("data_00000.it");
         assert_eq!(off, 0x6a);
-    }
-
-    #[test]
-    fn header_key() {
-        let key = gen_header_key_with_salt("data_00000.it", Some("})wWb4?-sVGHNoPKpc"));
-        assert_eq!(
-            key[..16],
-            [
-                0x64, 0x62, 0x76, 0x64, 0x63, 0x35, 0x36, 0x37, 0x38, 0x39, 0x38, 0x74, 0x80, 0x4d,
-                0x44, 0x60
-            ]
-        );
     }
 
     #[test]
@@ -242,51 +242,68 @@ mod tests {
     }
 
     #[test]
-    fn entries_key() {
-        let key = gen_entries_key_with_salt("data_00000.it", Some("})wWb4?-sVGHNoPKpc"));
-        assert_eq!(
-            key[..16],
-            [
-                0x72, 0x6a, 0xb6, 0x87, 0x2d, 0x6d, 0xde, 0xe5, 0xa4, 0x91, 0x2d, 0x47, 0xf6, 0x9,
-                0xa2, 0xb1
-            ]
-        );
+    fn header_key_starts_with_the_lowercased_name() {
+        let name = "data_00000.it";
+        let key = gen_header_key_with_salt(name, TEST_SALT);
+        assert_eq!(key.len(), 128);
+        for (i, b) in name.bytes().enumerate() {
+            assert_eq!(key[i], b.wrapping_add(i as u8), "byte {}", i);
+        }
+        assert_eq!(key, gen_header_key_with_salt("DATA_00000.IT", TEST_SALT));
+        assert_ne!(key, gen_header_key_with_salt(name, "another-test-salt"));
     }
 
     #[test]
-    fn decoder() {
-        let key = gen_header_key_with_salt("data_00000.it", Some("})wWb4?-sVGHNoPKpc"));
+    fn entries_key_depends_on_salt_not_name_case() {
+        let key = gen_entries_key_with_salt("data_00000.it", TEST_SALT);
+        assert_eq!(key.len(), 128);
+        assert_eq!(key, gen_entries_key_with_salt("Data_00000.IT", TEST_SALT));
+        assert_ne!(key, gen_entries_key_with_salt("data_00000.it", "another-test-salt"));
+    }
 
-        let ciphered_text = [
-            0x37u8, 0x62, 0x6D, 0x63, 0x82, 0x03, 0x09, 0xD0, 0x24, 0x73, 0xBE, 0xA9,
-        ];
-        let mut cur = Cursor::new(ciphered_text);
-        let mut rd = Snow2Decoder::new(&key, &mut cur);
-        assert_eq!(rd.read_u32::<LittleEndian>().unwrap(), 0x4b5);
-        assert_eq!(rd.read_u8().unwrap(), 2);
-        assert_eq!(rd.read_u32::<LittleEndian>().unwrap(), 0x4b3);
+    fn encode(key: &[u8], chunks: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = Snow2Encoder::new(key, &mut out);
+            for c in chunks {
+                enc.write_all(c).unwrap();
+            }
+        }
+        out
     }
 
     #[test]
-    fn decoder2() {
-        let key = gen_entries_key_with_salt("data_00000.it", Some("})wWb4?-sVGHNoPKpc"));
+    fn snow2_round_trip_with_uneven_writes() {
+        let key = gen_header_key_with_salt("etest_1.it", TEST_SALT);
+        let plain: Vec<u8> = (0..203u32).map(|i| (i * 7 + 3) as u8).collect();
+        let cipher = encode(&key, &[&plain[..1], &plain[1..6], &plain[6..7], &plain[7..100], &plain[100..]]);
+        assert_eq!(cipher.len(), 204, "output is padded to whole 4-byte words");
+        assert_ne!(&cipher[..203], &plain[..]);
 
-        let ciphered_text = [
-            0x8Bu8, 0xD6, 0xBF, 0xE6, 0xAD, 0x7E, 0xE9, 0xE7, 0x64, 0x95, 0xF0, 0xBB, 0x08, 0x0E,
-            0x89, 0x2D, 0xEE, 0x7A, 0x1E, 0x93, 0x16, 0x2B, 0x92, 0xCC, 0x20, 0x43, 0x2D, 0xE3,
-            0x69, 0x1A, 0x65, 0xB3,
-        ];
-        let mut cur = Cursor::new(ciphered_text);
-        let mut rd = Snow2Decoder::new(&key, &mut cur);
-        assert_eq!(rd.read_u32::<LittleEndian>().unwrap(), 31);
-        let mut buf = [0u8; 28];
-        rd.read_exact(&mut buf).unwrap();
-        assert_eq!(
-            buf,
-            [
-                0x64, 0x0, 0x61, 0x0, 0x74, 0x0, 0x61, 0x0, 0x2f, 0x0, 0x63, 0x0, 0x6f, 0x0, 0x6c,
-                0x0, 0x6f, 0x0, 0x72, 0x0, 0x2f, 0x0, 0x62, 0x0, 0x65, 0x0, 0x73, 0x0
-            ]
-        );
+        let mut cur = Cursor::new(cipher);
+        let mut dec = Snow2Decoder::new(&key, &mut cur);
+        let mut back = vec![0u8; 203];
+        dec.read_exact(&mut back).unwrap();
+        assert_eq!(back, plain);
+    }
+
+    #[test]
+    fn snow2_decoder_handles_reads_smaller_than_the_leftover() {
+        let key = gen_entries_key_with_salt("etest_1.it", TEST_SALT);
+        let plain: Vec<u8> = (1..=16).collect();
+        let cipher = encode(&key, &[&plain]);
+        let mut cur = Cursor::new(cipher);
+        let mut dec = Snow2Decoder::new(&key, &mut cur);
+        // One byte leaves three decoded bytes buffered; the next reads must use them.
+        let mut got = Vec::new();
+        for _ in 0..5 {
+            got.push(dec.read_u8().unwrap());
+        }
+        let mut rest = [0u8; 3];
+        dec.read_exact(&mut rest).unwrap();
+        got.extend_from_slice(&rest);
+        got.extend_from_slice(&dec.read_u32::<LittleEndian>().unwrap().to_le_bytes());
+        got.extend_from_slice(&dec.read_u32::<LittleEndian>().unwrap().to_le_bytes());
+        assert_eq!(got, plain);
     }
 }

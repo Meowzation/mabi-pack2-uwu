@@ -1,28 +1,11 @@
-use crate::common;
-use anyhow::{Context, Error};
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Write};
+use crate::common::OpenPack;
+use anyhow::Error;
+use std::fs::OpenOptions;
+use std::io::{self, Write};
 
 pub fn list_entries_for_file(fname: &str, salt: Option<&str>) -> Result<Vec<String>, Error> {
-    let fp = File::open(fname)?;
-    let mut rd = BufReader::new(fp);
-    let final_file_name = common::get_final_file_name(fname)?;
-    let header =
-        common::read_header_with_salt(&final_file_name, &mut rd, salt).context("reading header failed")?;
-
-    common::validate_header(&header)?;
-    if header.version != 2 {
-        return Err(Error::msg(format!(
-            "header version {} not supported",
-            header.version
-        )));
-    }
-
-    let entries = common::read_entries_with_salt(&final_file_name, &header, &mut rd, salt)
-        .context("reading entries failed")?;
-    common::validate_entries(&entries)?;
-
-    Ok(entries.into_iter().map(|e| e.name).collect())
+    let pack = OpenPack::open(fname, salt)?;
+    Ok(pack.entries.into_iter().map(|e| e.name).collect())
 }
 
 pub fn run_list(fname: &str, output: Option<&str>, salt: Option<&str>) -> Result<(), Error> {

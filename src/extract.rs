@@ -1,14 +1,11 @@
-use crate::common::{self, FileEntry};
-use crate::encryption;
+use crate::common::{self, OpenPack};
 use anyhow::{Context, Error};
-use miniz_oxide::inflate::decompress_to_vec_zlib;
 use regex::Regex;
-use std::fs::{self, File};
-use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
-use std::path::{Path, MAIN_SEPARATOR};
+use std::fs;
+use std::path::{Path, PathBuf};
 
-fn write_file(root_dir: &str, rel_path: &str, content: Vec<u8>) -> Result<(), Error> {
-    let fname = Path::new(root_dir).join(rel_path.replace("\\", &MAIN_SEPARATOR.to_string()));
+fn write_file(root_dir: &str, rel_path: &Path, content: Vec<u8>) -> Result<(), Error> {
+    let fname = Path::new(root_dir).join(rel_path);
     let par = fname.parent().ok_or(Error::msg(format!(
         "unrecognized path: {}",
         fname.to_string_lossy().to_owned()
@@ -16,48 +13,6 @@ fn write_file(root_dir: &str, rel_path: &str, content: Vec<u8>) -> Result<(), Er
     fs::create_dir_all(par)?;
     fs::write(fname, &content)?;
     Ok(())
-}
-
-fn extract_file<T>(
-    stm: &mut T,
-    start_off: u64,
-    ent: &FileEntry,
-    root_dir: &str,
-) -> Result<(), Error>
-where
-    T: Read + Seek,
-{
-    stm.seek(SeekFrom::Start(start_off + ent.offset as u64 * 1024))?;
-    let mut content = vec![0u8; ent.raw_size as usize];
-    let fkey = encryption::gen_file_key(&ent.name, &ent.key);
-
-    if (ent.flags & common::FLAG_ALL_ENCRYPTED) != 0 {
-        let mut dec_stm = encryption::Snow2Decoder::new(&fkey, stm);
-        dec_stm.read_exact(&mut content)?;
-    } else {
-        stm.read_exact(&mut content)?;
-    }
-
-    if (ent.flags & common::FLAG_HEAD_ENCRYPTED) != 0 {
-        let mut rd = Cursor::new(&content);
-        let mut dec_stm = encryption::Snow2Decoder::new(&fkey, &mut rd);
-        let mut content2 = [0u8; 1024];
-        let dec_len = std::cmp::min(content.len(), 1024);
-        dec_stm.read_exact(&mut content2[..dec_len])?;
-        content[..dec_len].copy_from_slice(&content2[..dec_len]);
-    }
-
-    let content = if (ent.flags & common::FLAG_COMPRESSED) != 0 {
-        let v = decompress_to_vec_zlib(&content)
-            .map_err(|e| Error::msg(format!("decompress failed: {:?}", e)))?;
-        if v.len() != ent.original_size as usize {
-            return Err(Error::msg("original size not match"));
-        }
-        v
-    } else {
-        content
-    };
-    write_file(root_dir, &ent.name, content)
 }
 
 fn make_regex(strs: Vec<&str>) -> Result<Vec<Regex>, Error> {
@@ -69,11 +24,6 @@ fn make_regex(strs: Vec<&str>) -> Result<Vec<Regex>, Error> {
         .collect()
 }
 
-pub fn run_extract(fname: &str, output_folder: &str, filters: Vec<&str>) -> Result<(), Error> {
-    // Preserve existing API for CLI callers: ignore the count of extracted files.
-    run_extract_with_salt(fname, output_folder, filters, None).map(|_| ())
-}
-
 /// Extract with an optional salt, returning how many entries were actually extracted.
 /// The count respects the provided filters (0 means no entries matched).
 pub fn run_extract_with_salt(
@@ -82,36 +32,23 @@ pub fn run_extract_with_salt(
     filters: Vec<&str>,
     salt: Option<&str>,
 ) -> Result<usize, Error> {
-    let fp = File::open(fname)?;
-    let mut rd = BufReader::new(fp);
-    let final_file_name = common::get_final_file_name(fname)?;
-    let header =
-        common::read_header_with_salt(&final_file_name, &mut rd, salt).context("reading header failed")?;
-
-    common::validate_header(&header)?;
-    if header.version != 2 {
-        return Err(Error::msg(format!(
-            "header version {} not supported",
-            header.version
-        )));
-    }
-
-    let entries = common::read_entries_with_salt(&final_file_name, &header, &mut rd, salt)
-        .context("reading entries failed")?;
-    common::validate_entries(&entries)?;
-
-    let cur_pos = rd.seek(SeekFrom::Current(0))?;
-    let content_start_off = (cur_pos + 1023) & 0u64.wrapping_sub(1024);
-
+    let mut pack = OpenPack::open(fname, salt)?;
     let filters = make_regex(filters)?;
-    let mut extracted_count: usize = 0;
 
-    for ent in entries {
+    // Check every selected path before writing anything, so a pack with a
+    // hostile path is refused as a whole instead of half-extracted.
+    let mut targets: Vec<(usize, PathBuf)> = Vec::new();
+    for (idx, ent) in pack.entries.iter().enumerate() {
         if filters.is_empty() || filters.iter().any(|re| re.find(&ent.name).is_some()) {
-            extract_file(&mut rd, content_start_off, &ent, output_folder)
-                .context(format!("extracting {} failed", ent.name))?;
-            extracted_count += 1;
+            targets.push((idx, common::safe_relative_path(&ent.name)?));
         }
     }
-    Ok(extracted_count)
+
+    for (idx, rel_path) in &targets {
+        let content = pack
+            .read_entry(*idx)
+            .with_context(|| format!("extracting {} failed", pack.entries[*idx].name))?;
+        write_file(output_folder, rel_path, content)?;
+    }
+    Ok(targets.len())
 }
