@@ -79,7 +79,7 @@ mabi-pack2 list -i D:\Mabinogi\package
 **Pack files to a .it file (Requires `-s` parameter or first key in JSON):**
 ```bash
 mabi-pack2 pack -i D:\Mabinogi\pkg -o custom_01.it
-mabi-pack2 pack -i D:\Mabinogi\pkg -o custom_01.it -s "CuAVPMZx:E96:(Rxdw"
+mabi-pack2 pack -i D:\Mabinogi\pkg -o custom_01.it -s "YourSaltHere"
 ```
 
 ### Important packing rules

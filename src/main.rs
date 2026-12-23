@@ -43,7 +43,7 @@ EXAMPLES:
   mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\"
 
   # Pack a directory using a specific encryption salt:
-  mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\" -s \"CuAVPMZx:E96:(Rxdw\"
+  mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\" -s \"YourSaltHere\"
 ")
         .subcommand(
             Command::new("pack")
@@ -92,11 +92,11 @@ EXAMPLES:
         let mut all_success = true;
         for file in &inputs {
             match salt_discovery::discover_salt_with_defaults(file, vec![]) {
-                Ok(salt) => {
+                Ok(found) => {
                     if inputs.len() > 1 {
-                        println!("-- Listing {} (salt: {}) --", file, salt);
+                        println!("-- Listing {} ({}) --", file, found.label());
                     }
-                    if let Err(e) = list::run_list(file, matches.value_of("output"), Some(&salt)) {
+                    if let Err(e) = list::run_list(file, matches.value_of("output"), Some(&found.salt)) {
                         println!("Failed to list {}: {}", file, e);
                         all_success = false;
                     }
@@ -120,9 +120,9 @@ EXAMPLES:
         let mut all_success = true;
         for file in &inputs {
             match salt_discovery::discover_salt_with_defaults(file, vec![]) {
-                Ok(salt) => {
+                Ok(found) => {
                     if inputs.len() > 1 {
-                        println!("-- Extracting {} (salt: {}) --", file, salt);
+                        println!("-- Extracting {} ({}) --", file, found.label());
                     }
                     if let Err(e) = extract::run_extract_with_salt(
                         file,
@@ -131,7 +131,7 @@ EXAMPLES:
                             .values_of("filter")
                             .map(|e| e.collect())
                             .unwrap_or(vec![]),
-                        Some(&salt),
+                        Some(&found.salt),
                     ) {
                         println!("Failed to extract {}: {}", file, e);
                         all_success = false;

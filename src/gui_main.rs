@@ -135,17 +135,19 @@ impl MabiPackGuiApp {
 
         // Always auto-discover the salt for the selected file.
         match salt_discovery::discover_salt_with_defaults(&input_path, Vec::<String>::new()) {
-            Ok(found_salt) => {
-                self.status_message = format!("Salt auto-discovered: {}", found_salt);
+            Ok(found) => {
+                let found_salt = found.salt.clone();
+                let salt_label = found.label();
+                self.status_message = format!("Salt auto-discovered: {}", salt_label);
 
                 match list::list_entries_for_file(&input_path, Some(found_salt.as_str())) {
                     Ok(entries) => {
                         self.list_output = entries.join("\n");
                         self.status_message = format!(
-                            "Listed {} entries from {} (salt: {})",
+                            "Listed {} entries from {} ({})",
                             entries.len(),
                             input_path,
-                            found_salt
+                            salt_label
                         );
                     }
                     Err(e) => {
@@ -226,7 +228,9 @@ impl MabiPackGuiApp {
 
             // Auto-discover salt for each pack.
             match salt_discovery::discover_salt_with_defaults(&full_path_str, Vec::<String>::new()) {
-                Ok(found_salt) => {
+                Ok(found) => {
+                let found_salt = found.salt.clone();
+                let salt_label = found.label();
                     match list::list_entries_for_file(
                         &full_path_str,
                         Some(found_salt.as_str()),
@@ -241,7 +245,7 @@ impl MabiPackGuiApp {
 
                                 if matched {
                                     // Label which .it file the entry comes from and which salt was used.
-                                    all_matches.push(format!("{} [salt: {}] : {}", file_name, found_salt, entry));
+                                    all_matches.push(format!("{} [{}] : {}", file_name, salt_label, entry));
                                 }
                             }
                         }
@@ -290,10 +294,12 @@ impl MabiPackGuiApp {
 
         // Always auto-discover the salt for the selected file.
         match salt_discovery::discover_salt_with_defaults(&input_path, Vec::<String>::new()) {
-            Ok(found_salt) => {
+            Ok(found) => {
+                let found_salt = found.salt.clone();
+                let salt_label = found.label();
                 self.status_message = format!(
                     "Salt auto-discovered: {}. Extracting...",
-                    found_salt
+                    salt_label
                 );
 
                 match extract::run_extract_with_salt(
@@ -305,12 +311,12 @@ impl MabiPackGuiApp {
                     Ok(extracted_count) => {
                         // Show which salt was used for this extraction and how many entries matched.
                         self.list_output = format!(
-                            "{} (salt: {}, extracted {} entries)",
-                            input_path, found_salt, extracted_count
+                            "{} ({}, extracted {} entries)",
+                            input_path, salt_label, extracted_count
                         );
                         self.status_message = format!(
-                            "Extracted {} entries from {} to {} (salt: {})",
-                            extracted_count, input_path, output_folder, found_salt
+                            "Extracted {} entries from {} to {} ({})",
+                            extracted_count, input_path, output_folder, salt_label
                         );
                     }
                     Err(e) => {
@@ -358,10 +364,12 @@ impl MabiPackGuiApp {
             let full_path_str = full_path.to_string_lossy().into_owned();
 
             match salt_discovery::discover_salt_with_defaults(&full_path_str, Vec::<String>::new()) {
-                Ok(found_salt) => {
+                Ok(found) => {
+                let found_salt = found.salt.clone();
+                let salt_label = found.label();
                     self.status_message = format!(
                         "Salt auto-discovered: {}. Extracting from {}...",
-                        found_salt, file_name
+                        salt_label, file_name
                     );
 
                     match extract::run_extract_with_salt(
@@ -375,8 +383,8 @@ impl MabiPackGuiApp {
                             if extracted_count > 0 {
                                 packs_extracted += 1;
                                 salt_summary.push(format!(
-                                    "{} (salt: {}, extracted {} entries)",
-                                    file_name, found_salt, extracted_count
+                                    "{} ({}, extracted {} entries)",
+                                    file_name, salt_label, extracted_count
                                 ));
                             }
                         }
@@ -477,7 +485,7 @@ impl MabiPackGuiApp {
             Ok(()) => {
                 let salt = selected_salt.unwrap();
                 self.status_message =
-                    format!("Packed {} into {} (salt: {})", input_folder, out_path_str, salt);
+                    format!("Packed {} into {} ({})", input_folder, out_path_str, salt_discovery::describe_salt(salt));
             }
             Err(e) => {
                 self.status_message = format!("Pack failed: {:?}", e);
@@ -677,12 +685,12 @@ impl eframe::App for MabiPackGuiApp {
                     ui.horizontal(|ui| {
                         ui.label("Salt for packing (from salt_keys.json):");
                         if self.pack_salt_keys.is_empty() {
-                            ui.weak("No salts loaded; built-in default salt will be used.");
+                            ui.weak("No salts loaded; add them to salt_keys.json to pack.");
                         } else {
                             let selected_text = self
                                 .pack_selected_salt_index
-                                .and_then(|i| self.pack_salt_keys.get(i))
-                                .cloned()
+                                .and_then(|i| self.pack_salt_keys.get(i).map(|s| salt_discovery::salt_label(s, Some(i))))
+                                
                                 .unwrap_or_else(|| "<none>".to_string());
 
                             egui::ComboBox::from_id_source("pack_salt_combo")
@@ -692,7 +700,7 @@ impl eframe::App for MabiPackGuiApp {
                                         let is_selected =
                                             self.pack_selected_salt_index == Some(idx);
                                         if ui
-                                            .selectable_label(is_selected, salt)
+                                            .selectable_label(is_selected, salt_discovery::salt_label(salt, Some(idx)))
                                             .clicked()
                                         {
                                             self.pack_selected_salt_index = Some(idx);
