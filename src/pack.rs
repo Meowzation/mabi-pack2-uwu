@@ -92,7 +92,7 @@ fn ceil_1024(v: u64) -> u64 {
 }
 
 fn pack_requirements_text() -> &'static str {
-    "Packing requirements:\n  - Output filename must follow: <name>_<number>.it\n  - <name> must be a single name part (no extra underscores).\n  - <name> must start with a letter after 'd' (for example: e, f, g, ...).\n  - <number> must be 1 to 5 digits (0 to 99999).\n  - Input folder must contain a top-level folder that contains data/ inside it.\n    Example valid structure: test/data/sound/chick.wav\n    Example invalid structure: data/sound/chick.wav"
+    "Packing requirements:\n  - Output filename must follow: <name>_<number>.it\n  - <name> must be a single name part (no extra underscores).\n  - <name> must start with a letter after 'd' (for example: e, f, g, ...).\n  - <number> must be 1 to 5 digits (0 to 99999).\n  - Input must be either a folder containing data/ directly, or a parent containing exactly one folder with data/.\n    Valid examples: data/sound/chick.wav or test/data/sound/chick.wav"
 }
 
 fn validate_output_name(output_fname: &str) -> Result<(), Error> {
@@ -155,7 +155,7 @@ fn validate_output_name(output_fname: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_input_structure(input_folder: &str) -> Result<(), Error> {
+fn resolve_pack_root(input_folder: &str) -> Result<PathBuf, Error> {
     let root = Path::new(input_folder);
     if !root.is_dir() {
         return Err(Error::msg(format!(
@@ -165,25 +165,26 @@ fn validate_input_structure(input_folder: &str) -> Result<(), Error> {
         )));
     }
 
-    let has_direct_data = root.join("data").is_dir();
-    let top_level_dirs: Vec<PathBuf> = std::fs::read_dir(root)?
+    if root.join("data").is_dir() {
+        return Ok(root.to_path_buf());
+    }
+
+    let nested_roots: Vec<PathBuf> = std::fs::read_dir(root)?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| p.is_dir() && p.join("data").is_dir())
         .collect();
-    let has_nested_data = top_level_dirs.iter().any(|dir| dir.join("data").is_dir());
 
-    if has_direct_data || !has_nested_data {
+    if nested_roots.len() != 1 {
         return Err(Error::msg(format!(
-            "Invalid input folder structure '{}'. Expected a top-level folder containing data/.\n{}",
+            "Invalid input folder structure '{}'. Expected data/ directly or exactly one nested folder containing data/.\n{}",
             input_folder,
             pack_requirements_text()
         )));
     }
 
-    Ok(())
+    Ok(nested_roots.into_iter().next().unwrap())
 }
-
 pub fn run_pack(
     input_folder: &str,
     output_fname: &str,
@@ -201,14 +202,27 @@ pub fn run_pack_with_salt(
     compress_ext: Vec<&str>,
     salt: Option<&str>,
 ) -> Result<(), Error> {
-    validate_output_name(output_fname)?;
-    validate_input_structure(input_folder)?;
+    run_pack_with_salt_and_path_style(input_folder, output_fname, compress_ext, salt, false)
+}
 
-    let file_names: Vec<String> = WalkDir::new(input_folder)
+/// Variant that can write Windows-style archive entry paths while still reading
+/// files from the host filesystem with native separators.
+pub fn run_pack_with_salt_and_path_style(
+    input_folder: &str,
+    output_fname: &str,
+    compress_ext: Vec<&str>,
+    salt: Option<&str>,
+    backslash_paths: bool,
+) -> Result<(), Error> {
+    validate_output_name(output_fname)?;
+    let pack_root = resolve_pack_root(input_folder)?;
+    let pack_root = pack_root.to_string_lossy().into_owned();
+
+    let file_names: Vec<String> = WalkDir::new(&pack_root)
         .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| !e.file_type().is_dir())
-        .map(|e| get_rel_path(input_folder, e.into_path().to_str().unwrap()))
+        .map(|e| get_rel_path(&pack_root, e.into_path().to_str().unwrap()))
         .collect::<Result<Vec<String>, Error>>()
         .context("traversing dir failed")?;
 
@@ -234,9 +248,11 @@ pub fn run_pack_with_salt(
     let mut content_off = start_content_off;
     let mut entries = Vec::<FileEntry>::with_capacity(file_names.len());
     for name in file_names {
-        let (mut ent, content) =
-            pack_file(input_folder, &name, need_compress(&name, &compress_ext))
-                .context(format!("packing {} failed", name))?;
+        let (mut ent, content) = pack_file(&pack_root, &name, need_compress(&name, &compress_ext))
+            .context(format!("packing {} failed", name))?;
+        if backslash_paths {
+            ent.name = ent.name.replace('/', "\\");
+        }
         stm.seek(SeekFrom::Start(content_off))?;
         stm.write_all(&content)?;
         ent.offset = ((content_off - start_content_off) / 1024) as u32;

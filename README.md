@@ -94,9 +94,10 @@ When creating a new `.it` file, keep these requirements in mind:
 - Examples:
   - Valid: `eapple_01.it`, `zoom_711.it`, `uppercut_0.it`
   - Invalid: `apple_01.it`, `dapple_01.it`, `e_chick_01.it`
-- **The input folder must include a top-level folder containing `data/` inside it.**
-  - Correct structure: `test/data/sound/chick.wav`
-  - Incorrect structure: `data/sound/chick.wav`
+- **The input folder must contain `data/` directly, or exactly one folder that contains `data/`.**
+  - Both work: `data/sound/chick.wav` or `test/data/sound/chick.wav`
+  - With the wrapper form, the wrapper is not stored: archive paths still begin with `data/`.
+- Archive paths are stored with `/` by default. Use `--backslash-paths` to store `\\` instead, when the pack you are replacing uses that style.
 
 Example:
 

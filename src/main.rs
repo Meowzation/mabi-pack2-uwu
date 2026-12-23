@@ -51,6 +51,7 @@ EXAMPLES:
                 .arg(arg!(-i --input <FOLDER> "Set the input folder to pack"))
                 .arg(arg!(-o --output <PACK_NAME> "Set the output .it file name"))
                 .arg(arg!(-s --salt <SALT> "Specify custom salt for encryption (if not specified, default will be used)").required(false))
+                .arg(arg!(--"backslash-paths" "Store archive entry paths with Windows-style backslashes").required(false))
                 .arg(arg!(-a --additional_data "DEPRECATED: Add original filename to package").hide(true))
                 .arg(
                     arg!(-f --"compress-format" <EXTENSTION> ... "Add an extension to compress in .it (Default: txt xml dds pmg set raw)")
@@ -157,7 +158,7 @@ EXAMPLES:
         if salt_opt.is_none() {
             Err(anyhow::Error::msg("No salt provided. A valid salt must be specified via -s or within 'salt_keys.json'."))
         } else {
-            pack::run_pack_with_salt(
+            pack::run_pack_with_salt_and_path_style(
                 matches.value_of("input").unwrap(),
                 matches.value_of("output").unwrap(),
                 matches
@@ -165,6 +166,7 @@ EXAMPLES:
                     .map(|e| e.collect())
                     .unwrap_or(vec![]),
                 salt_opt.as_deref(),
+                matches.is_present("backslash-paths"),
             )
         }
     } else {
