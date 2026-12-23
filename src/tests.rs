@@ -316,3 +316,174 @@ fn failed_pack_keeps_the_previous_output() {
     assert_eq!(fs::read(t.path("ekeep_1.it")).unwrap(), before);
     assert!(!t.path("ekeep_1.it.partial").exists());
 }
+
+// ---- official-pack tools (pack --match-official / --salt-from, verify, overrides) ----
+
+use crate::official;
+
+/// data_00001 and data_00003 use SALT with '/' paths (00003 has a newer copy
+/// of a.xml); data_00002 uses OTHER_SALT with '\' paths and mixed case.
+fn fake_package(t: &TempDir) -> String {
+    fs::create_dir_all(t.path("package")).unwrap();
+    make_pack(&t.path("package/data_00001.it"), SALT, &[("data/gfx/a.xml", b"old a", true), ("data/sound/s.wav", b"s", false)]);
+    make_pack(&t.path("package/data_00002.it"), OTHER_SALT, &[("data\\Effect\\B.xml", b"b", true)]);
+    make_pack(&t.path("package/data_00003.it"), SALT, &[("data/gfx/a.xml", b"new a", true)]);
+    t.s("package")
+}
+
+fn salts() -> Vec<String> {
+    vec![SALT.to_string(), OTHER_SALT.to_string()]
+}
+
+#[test]
+fn official_names_and_load_order() {
+    assert!(official::is_official_pack_name("data_01531.it"));
+    assert!(official::is_official_pack_name("DATA_00000.IT"));
+    for n in ["data_.it", "data_12a.it", "zzkibeezoom_69.it", "data_1.it.bak", "mydata_1.it"] {
+        assert!(!official::is_official_pack_name(n), "{}", n);
+    }
+    let t = TempDir::new("order");
+    for n in ["zoom_711.it", "data_00002.it", "Eapple_1.it", "data_00001.it", "notes.txt"] {
+        fs::write(t.path(n), b"").unwrap();
+    }
+    let names: Vec<String> = official::sorted_pack_files(&t.s(""))
+        .iter()
+        .map(|p| Path::new(p).file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["data_00001.it", "data_00002.it", "Eapple_1.it", "zoom_711.it"]);
+}
+
+#[test]
+fn match_official_copies_salt_and_slash_style() {
+    let t = TempDir::new("match1");
+    let pkg = fake_package(&t);
+    let plan = official::plan_match(&["data/gfx/a.xml".into(), "data/gfx/new.dds".into()], &pkg, &salts()).unwrap();
+    assert_eq!(plan.salt.salt, SALT);
+    assert_eq!(plan.style, PathStyle::Slash);
+    let report = plan.report.join("\n");
+    assert!(report.contains("data_00003.it (1)"), "later pack wins: {}", report);
+    assert!(report.contains("1 files are not in any official pack"), "{}", report);
+    assert!(!report.contains(SALT));
+}
+
+#[test]
+fn match_official_copies_backslashes_and_exact_case() {
+    let t = TempDir::new("match2");
+    let pkg = fake_package(&t);
+    write_tree(&t.path("build"), &[("data/effect/b.xml", b"mine"), ("data/effect/extra.xml", b"x")]);
+    let files = pack::collect_pack_files(&t.s("build")).unwrap();
+    let names: Vec<String> = files
+        .files
+        .iter()
+        .map(|r| common::normalize_name(&pack::archive_name(r, PathStyle::Slash)))
+        .collect();
+    let plan = official::plan_match(&names, &pkg, &salts()).unwrap();
+    assert_eq!(plan.salt.salt, OTHER_SALT);
+    assert_eq!(plan.style, PathStyle::Backslash);
+
+    let o = PackOptions { compress_ext: vec![], salt: &plan.salt.salt, path_style: plan.style, renames: plan.renames };
+    let out = t.s("ematch_1.it");
+    pack::run_pack_with_options(&t.s("build"), &out, &o).unwrap();
+    let got: Vec<String> = read_all(&out, OTHER_SALT).into_keys().collect();
+    assert_eq!(got, vec!["data\\Effect\\B.xml", "data\\effect\\extra.xml"]);
+    assert!(official::run_verify(&out, Some(&t.s("build")), Some(&pkg), &salts()).unwrap());
+}
+
+#[test]
+fn match_official_refuses_mixed_salts_and_unknown_files() {
+    let t = TempDir::new("match3");
+    let pkg = fake_package(&t);
+    let err = official::plan_match(&["data/gfx/a.xml".into(), "data/effect/b.xml".into()], &pkg, &salts())
+        .err()
+        .expect("mixed salts must fail");
+    let msg = format!("{}", err);
+    assert!(msg.contains("different salts") && msg.contains("data_00002.it") && msg.contains("data_00003.it"), "{}", msg);
+    assert!(!msg.contains(SALT) && !msg.contains(OTHER_SALT));
+
+    assert!(official::plan_match(&["data/brand/new.txt".into()], &pkg, &salts()).is_err());
+    assert!(official::plan_match(&["data/gfx/a.xml".into()], &t.s("nowhere"), &salts()).is_err());
+}
+
+#[test]
+fn salt_from_reads_salt_and_style() {
+    let t = TempDir::new("saltfrom");
+    let pkg = fake_package(&t);
+    let (s, style) = official::salt_from(&format!("{}/data_00002.it", pkg), &salts()).unwrap();
+    assert_eq!(s.salt, OTHER_SALT);
+    assert_eq!(style, Some(PathStyle::Backslash));
+}
+
+#[test]
+fn verify_catches_wrong_salt_separators_and_changed_bytes() {
+    let t = TempDir::new("verify");
+    let pkg = fake_package(&t);
+    write_tree(&t.path("build"), &[("data/gfx/a.xml", b"mine")]);
+
+    let good = t.s("egood_1.it");
+    pack::run_pack_with_options(&t.s("build"), &good, &opts(PathStyle::Slash)).unwrap();
+    assert!(official::run_verify(&good, Some(&t.s("build")), Some(&pkg), &salts()).unwrap());
+
+    // Wrong salt for the official pack it replaces.
+    let wrong_salt = t.path("ewrong_1.it");
+    make_pack(&wrong_salt, OTHER_SALT, &[("data/gfx/a.xml", b"mine", true)]);
+    assert!(!official::run_verify(&wrong_salt.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
+
+    // Right salt, wrong separators.
+    let wrong_sep = t.path("esep_1.it");
+    make_pack(&wrong_sep, SALT, &[("data\\gfx\\a.xml", b"mine", true)]);
+    assert!(!official::run_verify(&wrong_sep.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
+
+    // Build folder changed after packing.
+    fs::write(t.path("build/data/gfx/a.xml"), b"edited").unwrap();
+    assert!(!official::run_verify(&good, Some(&t.s("build")), None, &salts()).unwrap());
+    // A file added to the build but not packed.
+    fs::write(t.path("build/data/gfx/a.xml"), b"mine").unwrap();
+    write_tree(&t.path("build"), &[("data/gfx/b.xml", b"b")]);
+    assert!(!official::run_verify(&good, Some(&t.s("build")), None, &salts()).unwrap());
+}
+
+#[test]
+fn overrides_report_flags_salt_mismatch_and_collisions() {
+    let t = TempDir::new("overrides");
+    let pkg = fake_package(&t);
+    // Replaces a.xml with the wrong salt and adds a new file.
+    make_pack(&t.path("package/eone_1.it"), OTHER_SALT, &[("data/gfx/a.xml", b"m", true), ("data/new.txt", b"n", true)]);
+    // Also replaces a.xml (right salt) and loads after eone.
+    make_pack(&t.path("package/ztwo_1.it"), SALT, &[("data/gfx/a.xml", b"z", true)]);
+
+    let s = official::scan(&official::sorted_pack_files(&pkg), &salts());
+    assert!(s.failures.is_empty());
+    let reports = official::override_report(&s.packs);
+    assert_eq!(reports.len(), 2);
+
+    let one = reports.iter().find(|r| s.packs[r.pack].file_name == "eone_1.it").unwrap();
+    assert_eq!(one.comparison.per_pack.values().sum::<usize>(), 1);
+    assert_eq!(one.comparison.new_files, vec!["data/new.txt"]);
+    assert_eq!(one.comparison.salt_mismatch.len(), 1, "wrong salt is flagged");
+    assert_eq!(one.conflicts.len(), 1);
+    assert_eq!(one.conflicts[0].winner, "ztwo_1.it");
+
+    let two = reports.iter().find(|r| s.packs[r.pack].file_name == "ztwo_1.it").unwrap();
+    assert!(two.comparison.salt_mismatch.is_empty());
+    assert_eq!(two.conflicts[0].others, vec!["eone_1.it"]);
+
+    official::run_overrides(&pkg, &salts(), true).unwrap();
+}
+
+#[test]
+fn extract_in_load_order_keeps_the_newest_official_copy() {
+    let t = TempDir::new("loadorder");
+    let pkg = fake_package(&t);
+    make_pack(&t.path("package/emod_1.it"), SALT, &[("data/sound/s.wav", b"modded", false)]);
+    let out = t.s("x");
+    let official_only: Vec<String> = official::sorted_pack_files(&pkg)
+        .into_iter()
+        .filter(|p| official::is_official_pack_name(&Path::new(p).file_name().unwrap().to_string_lossy()))
+        .collect();
+    for p in &official_only {
+        let found = salt_discovery::discover_salt(p, &salts()).unwrap();
+        extract::run_extract_with_salt(p, &out, vec![], Some(&found.salt)).unwrap();
+    }
+    assert_eq!(fs::read(t.path("x/data/gfx/a.xml")).unwrap(), b"new a");
+    assert_eq!(fs::read(t.path("x/data/sound/s.wav")).unwrap(), b"s", "custom pack was skipped");
+}

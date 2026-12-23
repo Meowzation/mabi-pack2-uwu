@@ -10,7 +10,7 @@ Can run both in Windows and \*nix/MacOS. Includes a Command-Line Interface (CLI)
 
 ## Build
 
-Use rust 1.59 or above.
+Use Rust 1.70 or above.
 
 Build both the CLI and GUI executables:
 ```bash
@@ -20,7 +20,8 @@ cargo build --release
 ## Setup & Encryption Salts
 
 Both the CLI and GUI require a `salt_keys.json` file in the same directory as the executable to decrypt or encrypt `.it` packages.
-If you do not have one, create it based on `salt_keys.example.json` containing the specific salt keys for your region's client:
+If you do not have one, create it based on `salt_keys.example.json` containing the specific salt keys for your region's client.
+The tools find the right salt for each pack automatically and never print salts; they show a label such as `salt #9 (fp 91d5add0)` instead (its position in the file and a short fingerprint for comparing packs). Keep `salt_keys.json` out of git.
 
 ```json
 {
@@ -52,11 +53,17 @@ OPTIONS:
     -V, --version    Print version information
 
 SUBCOMMANDS:
-    extract    Extract a .it pack (or all .it packs in a folder)
-    help       Print this message or the help of the given subcommand(s)
-    list       Output the file list of a .it pack (or all .it packs in a folder)
-    pack       Create a .it pack
+    extract      Extract a .it pack (or all .it packs in a folder, in load order)
+    help         Print this message or the help of the given subcommand(s)
+    list         Output the file list of a .it pack (or all .it packs in a folder)
+    overrides    Show which official files each custom pack replaces, salt or separator
+                 mismatches, and custom packs that collide
+    pack         Create a .it pack
+    verify       Check a finished pack: paths, readability, build-folder match and
+                 official salt/separators
 ```
+
+Folders are processed in file-name order (case-insensitive). The game appears to load packs in that order, with later packs overriding earlier ones; that is why custom pack names must start after `d`. This order is inferred, not confirmed, and `overrides` and `--match-official` rely on it.
 
 ### Examples
 
@@ -70,10 +77,40 @@ mabi-pack2 extract -i D:\Mabinogi\package\data_00788.it -o D:\data --filter "\.x
 mabi-pack2 extract -i D:\Mabinogi\package -o D:\Mabi_Extracted -f "(?i)chick.*wav"
 ```
 
+**Extract from the official `data_*.it` packs only, ignoring installed mods:**
+```bash
+mabi-pack2 extract -i D:\Mabinogi\package -o D:\Mabi_Extracted -f "MRD3_LM" --official-only
+```
+
+Extraction refuses a pack whose file paths would land outside the output folder (`..`, absolute paths or drive letters) and writes nothing from it.
+
 **List all files of a pack or folder:**
 ```bash
 mabi-pack2 list -i D:\Mabinogi\package\data_00000.it
 mabi-pack2 list -i D:\Mabinogi\package
+```
+
+**Pack a mod that replaces official files (recommended):**
+```bash
+mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --match-official D:\Mabinogi\package
+```
+This finds the official `data_*.it` packs holding each file and copies their salt, path separators and exact spelling. In-game testing showed the game ignores a replacement packed with a different salt, and official salts can change with game updates, so re-run it after an update. Files from packs with different salts can't share one pack; the command lists them so you can split the mod.
+
+**Pack with the salt (and separators) of an existing pack:**
+```bash
+mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --salt-from D:\Mabinogi\package\data_01531.it
+```
+
+**Check a finished pack:**
+```bash
+mabi-pack2 verify -i zoom_69.it --build D:\mods\zoom --official D:\Mabinogi\package
+```
+Checks the file name, that every path is safe and under `data/`, that every file decrypts and decompresses, that the contents match the build folder byte for byte, and that the salt and separators match the official files being replaced. Exits with code 1 on failure. It can't prove the game will use the pack; that still needs an in-game test.
+
+**See what installed mods replace and where they collide:**
+```bash
+mabi-pack2 overrides -i D:\Mabinogi\package
+mabi-pack2 overrides -i D:\Mabinogi\package --details
 ```
 
 **Pack files to a .it file (Requires `-s` parameter or first key in JSON):**
@@ -97,7 +134,9 @@ When creating a new `.it` file, keep these requirements in mind:
 - **The input folder must contain `data/` directly, or exactly one folder that contains `data/`.**
   - Both work: `data/sound/chick.wav` or `test/data/sound/chick.wav`
   - With the wrapper form, the wrapper is not stored: archive paths still begin with `data/`.
-- Archive paths are stored with `/` by default. Use `--backslash-paths` to store `\\` instead, when the pack you are replacing uses that style.
+- Archive paths use the host's separator by default (`/` on macOS and Linux, `\` on Windows). Use `--backslash-paths` to store `\`, or let `--match-official` / `--salt-from` copy the style of the pack you are replacing.
+- `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini` are skipped.
+- The pack is written to `<name>.it.partial` and renamed when finished, so a failed pack never leaves a broken file behind.
 
 Example:
 

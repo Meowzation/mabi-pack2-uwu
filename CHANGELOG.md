@@ -12,6 +12,13 @@
 - `pack` skips `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini` and says how many it skipped.
 - `pack` writes to `<name>.it.partial` and renames it when finished, so a failed pack never leaves a half-written file or destroys the previous one.
 - Fixed a crash in the encryptor when a write of 1–3 bytes followed a partial 4-byte word, and in the decryptor for the matching read pattern.
-- Replaced the stale encryption tests (4 of 6 failed) with 20 tests covering pack → list → extract round trips, path styles, salt discovery, unsafe paths, truncated and forged packs, and safe overwrites. They use a made-up salt.
+- Replaced the stale encryption tests (4 of 6 failed) with 28 tests covering pack → list → extract round trips, path styles, salt discovery, unsafe paths, truncated and forged packs, safe overwrites, official-pack matching, `verify` and `overrides`. They use a made-up salt.
 - The CLI and GUI share one library crate instead of compiling the modules twice.
+- New `pack --match-official <package folder>`: finds the official `data_*.it` packs holding the mod's files and copies their salt, separators and exact spelling. Refuses mods whose files come from packs with different salts and lists them.
+- New `pack --salt-from <pack>`: uses an existing pack's salt and, unless `--backslash-paths` is given, its separators.
+- New `verify` command: checks a finished pack's name, paths, readability, byte-for-byte match with its build folder, and salt and separators against the official packs. Exits with code 1 on failure.
+- New `overrides` command: for each custom pack in a package folder, shows which official files it replaces, salt or separator mismatches with them, and other custom packs that contain the same files (`--details` lists every file).
+- New `extract --official-only`: reads only the official `data_*.it` packs.
+- `list` and `extract` now process folders in file-name order, the inferred load order, so later packs overwrite earlier ones when extracting.
+- `pack` prints the file count, salt label and separator style when it finishes.
 - Use the `/Volumes/T7` workspace for the local macOS pack helpers while keeping the official package input on Synology Drive.
