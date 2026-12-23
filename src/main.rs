@@ -32,7 +32,12 @@ fn run_pack_command(matches: &clap::ArgMatches) -> Result<(), anyhow::Error> {
             println!("  {}", line);
         }
         renames = plan.renames;
-        (plan.salt.salt, plan.style)
+        let style = if backslash {
+            pack::PathStyle::Backslash
+        } else {
+            pack::PathStyle::Native
+        };
+        (plan.salt.salt, style)
     } else if let Some(src) = matches.value_of("salt-from") {
         let (found, style) = official::salt_from(src, &salts)?;
         let path_style = if backslash {
@@ -105,8 +110,8 @@ EXAMPLES:
   mabi-pack2.exe list -i \"E:\\mabi\\package\\data_00000.it\"
   mabi-pack2.exe list -i \"E:\\mabi\\package\"
 
-  # Pack a mod with the salt and separators of the official packs it replaces:
-  mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\" --match-official \"E:\\mabi\\package\"
+  # Pack a mod with the salt and letter case of the official packs it replaces:
+  mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\" --match-official \"E:\\mabi\\package\" --backslash-paths
 
   # Pack with the salt (and separators) of an existing pack:
   mabi-pack2.exe pack -i \"E:\\Custom_Mods\" -o \"custom_01.it\" --salt-from \"E:\\mabi\\package\\data_01531.it\"
@@ -132,9 +137,9 @@ EXAMPLES:
                         .conflicts_with("salt"),
                 )
                 .arg(
-                    arg!(--"match-official" <PACKAGE_FOLDER> "Find the official data_*.it packs holding these files and copy their salt, separators and spelling")
+                    arg!(--"match-official" <PACKAGE_FOLDER> "Find the official data_*.it packs holding these files and copy their salt and letter case")
                         .required(false)
-                        .conflicts_with_all(&["salt", "salt-from", "backslash-paths"]),
+                        .conflicts_with_all(&["salt", "salt-from"]),
                 )
                 .arg(arg!(--"backslash-paths" "Store archive entry paths with Windows-style backslashes").required(false))
                 .arg(arg!(-a --additional_data "DEPRECATED: Add original filename to package").hide(true))

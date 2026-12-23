@@ -33,7 +33,8 @@ pub struct PackOptions<'a> {
     pub compress_ext: Vec<&'a str>,
     pub salt: &'a str,
     pub path_style: PathStyle,
-    /// Exact archive names to use instead, keyed by `common::normalize_name`.
+    /// Exact spelling (letter case) to use instead, keyed by `common::normalize_name`.
+    /// Separators still follow `path_style`.
     pub renames: HashMap<String, String>,
 }
 
@@ -360,10 +361,10 @@ pub fn run_pack_with_options(
         .iter()
         .map(|rel| {
             let name = archive_name(rel, opts.path_style);
-            opts.renames
-                .get(&common::normalize_name(&name))
-                .cloned()
-                .unwrap_or(name)
+            match opts.renames.get(&common::normalize_name(&name)) {
+                Some(exact) => archive_name(Path::new(&exact.replace('\\', "/")), opts.path_style),
+                None => name,
+            }
         })
         .collect();
 

@@ -173,14 +173,18 @@ fn backslash_style_round_trips() {
 }
 
 #[test]
-fn renames_use_the_exact_given_name() {
+fn renames_set_letter_case_and_separators_follow_the_style() {
     let t = TempDir::new("renames");
     write_tree(&t.path("build"), &[("data/Gfx/Effect.XML", b"<a/>")]);
-    let mut o = opts(PathStyle::Slash);
-    o.renames.insert("data/gfx/effect.xml".into(), "data\\gfx\\effect.xml".into());
-    let out = t.s("eren_1.it");
-    pack::run_pack_with_options(&t.s("build"), &out, &o).unwrap();
-    assert_eq!(read_all(&out, SALT).keys().collect::<Vec<_>>(), vec!["data\\gfx\\effect.xml"]);
+    for (style, expected, out) in [
+        (PathStyle::Slash, "data/gfx/effect.xml", "eren_1.it"),
+        (PathStyle::Backslash, "data\\gfx\\effect.xml", "eren_2.it"),
+    ] {
+        let mut o = opts(style);
+        o.renames.insert("data/gfx/effect.xml".into(), "data/gfx/effect.xml".into());
+        pack::run_pack_with_options(&t.s("build"), &t.s(out), &o).unwrap();
+        assert_eq!(read_all(&t.s(out), SALT).keys().collect::<Vec<_>>(), vec![expected]);
+    }
 }
 
 #[test]
@@ -359,7 +363,6 @@ fn match_official_copies_salt_and_slash_style() {
     let pkg = fake_package(&t);
     let plan = official::plan_match(&["data/gfx/a.xml".into(), "data/gfx/new.dds".into()], &pkg, &salts()).unwrap();
     assert_eq!(plan.salt.salt, SALT);
-    assert_eq!(plan.style, PathStyle::Slash);
     let report = plan.report.join("\n");
     assert!(report.contains("data_00003.it (1)"), "later pack wins: {}", report);
     assert!(report.contains("1 files are not in any official pack"), "{}", report);
@@ -379,9 +382,8 @@ fn match_official_copies_backslashes_and_exact_case() {
         .collect();
     let plan = official::plan_match(&names, &pkg, &salts()).unwrap();
     assert_eq!(plan.salt.salt, OTHER_SALT);
-    assert_eq!(plan.style, PathStyle::Backslash);
 
-    let o = PackOptions { compress_ext: vec![], salt: &plan.salt.salt, path_style: plan.style, renames: plan.renames };
+    let o = PackOptions { compress_ext: vec![], salt: &plan.salt.salt, path_style: PathStyle::Backslash, renames: plan.renames };
     let out = t.s("ematch_1.it");
     pack::run_pack_with_options(&t.s("build"), &out, &o).unwrap();
     let got: Vec<String> = read_all(&out, OTHER_SALT).into_keys().collect();
@@ -390,15 +392,15 @@ fn match_official_copies_backslashes_and_exact_case() {
 }
 
 #[test]
-fn match_official_refuses_mixed_salts_and_unknown_files() {
+fn match_official_uses_the_most_common_salt_and_refuses_unknown_files() {
     let t = TempDir::new("match3");
     let pkg = fake_package(&t);
-    let err = official::plan_match(&["data/gfx/a.xml".into(), "data/effect/b.xml".into()], &pkg, &salts())
-        .err()
-        .expect("mixed salts must fail");
-    let msg = format!("{}", err);
-    assert!(msg.contains("different salts") && msg.contains("data_00002.it") && msg.contains("data_00003.it"), "{}", msg);
-    assert!(!msg.contains(SALT) && !msg.contains(OTHER_SALT));
+    let names = vec!["data/gfx/a.xml".into(), "data/sound/s.wav".into(), "data/effect/b.xml".into()];
+    let plan = official::plan_match(&names, &pkg, &salts()).unwrap();
+    assert_eq!(plan.salt.salt, SALT, "2 of 3 files come from SALT packs");
+    let report = plan.report.join("\n");
+    assert!(report.contains("2 different salts") && report.contains("data_00002.it"), "{}", report);
+    assert!(!report.contains(SALT) && !report.contains(OTHER_SALT));
 
     assert!(official::plan_match(&["data/brand/new.txt".into()], &pkg, &salts()).is_err());
     assert!(official::plan_match(&["data/gfx/a.xml".into()], &t.s("nowhere"), &salts()).is_err());
@@ -414,7 +416,7 @@ fn salt_from_reads_salt_and_style() {
 }
 
 #[test]
-fn verify_catches_wrong_salt_separators_and_changed_bytes() {
+fn verify_warns_on_salt_and_separators_but_fails_on_changed_bytes() {
     let t = TempDir::new("verify");
     let pkg = fake_package(&t);
     write_tree(&t.path("build"), &[("data/gfx/a.xml", b"mine")]);
@@ -423,15 +425,14 @@ fn verify_catches_wrong_salt_separators_and_changed_bytes() {
     pack::run_pack_with_options(&t.s("build"), &good, &opts(PathStyle::Slash)).unwrap();
     assert!(official::run_verify(&good, Some(&t.s("build")), Some(&pkg), &salts()).unwrap());
 
-    // Wrong salt for the official pack it replaces.
-    let wrong_salt = t.path("ewrong_1.it");
-    make_pack(&wrong_salt, OTHER_SALT, &[("data/gfx/a.xml", b"mine", true)]);
-    assert!(!official::run_verify(&wrong_salt.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
-
-    // Right salt, wrong separators.
-    let wrong_sep = t.path("esep_1.it");
-    make_pack(&wrong_sep, SALT, &[("data\\gfx\\a.xml", b"mine", true)]);
-    assert!(!official::run_verify(&wrong_sep.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
+    // A different salt or separators than the official pack is a warning, not a failure:
+    // working mods commonly differ in both.
+    let other_salt = t.path("ewrong_1.it");
+    make_pack(&other_salt, OTHER_SALT, &[("data/gfx/a.xml", b"mine", true)]);
+    assert!(official::run_verify(&other_salt.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
+    let backslash = t.path("esep_1.it");
+    make_pack(&backslash, SALT, &[("data\\gfx\\a.xml", b"mine", true)]);
+    assert!(official::run_verify(&backslash.to_string_lossy(), None, Some(&pkg), &salts()).unwrap());
 
     // Build folder changed after packing.
     fs::write(t.path("build/data/gfx/a.xml"), b"edited").unwrap();
@@ -440,6 +441,10 @@ fn verify_catches_wrong_salt_separators_and_changed_bytes() {
     fs::write(t.path("build/data/gfx/a.xml"), b"mine").unwrap();
     write_tree(&t.path("build"), &[("data/gfx/b.xml", b"b")]);
     assert!(!official::run_verify(&good, Some(&t.s("build")), None, &salts()).unwrap());
+    // Unsafe paths still fail.
+    let evil = t.path("eevil_1.it");
+    make_pack(&evil, SALT, &[("data/../x.txt", b"x", false)]);
+    assert!(!official::run_verify(&evil.to_string_lossy(), None, None, &salts()).unwrap());
 }
 
 #[test]

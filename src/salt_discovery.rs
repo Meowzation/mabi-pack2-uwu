@@ -1,8 +1,8 @@
-use crate::common::OpenPack;
+use crate::common::{self, OpenPack};
 use anyhow::{Context, Error};
 use serde::Deserialize;
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Cursor, Read};
 use std::sync::OnceLock;
 
 /// JSON format for salt_keys.json
@@ -104,21 +104,52 @@ pub fn try_salt(fname: &str, salt_to_try: &str) -> bool {
     OpenPack::open(fname, Some(salt_to_try)).is_ok()
 }
 
-/// Finds which candidate salt opens a pack. `index` in the result is the
-/// position in `salt_candidates`.
-pub fn discover_salt(fname: &str, salt_candidates: &[String]) -> Result<SaltMatch, Error> {
-    for (i, salt) in salt_candidates.iter().enumerate() {
-        if try_salt(fname, salt) {
-            return Ok(SaltMatch {
-                salt: salt.clone(),
-                index: Some(i),
-            });
+/// Reads the start of a pack once and returns the indexes of the salts whose
+/// header checksum validates. Avoids reopening the file per salt, which is
+/// slow on network shares.
+fn header_candidates(fname: &str, salt_candidates: &[String]) -> Result<Vec<usize>, Error> {
+    let final_name = common::get_final_file_name(fname)?;
+    let mut head = Vec::with_capacity(1024);
+    File::open(fname)
+        .with_context(|| format!("opening {} failed", fname))?
+        .take(1024)
+        .read_to_end(&mut head)?;
+    Ok(salt_candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, salt)| {
+            let mut cur = Cursor::new(&head);
+            common::read_header_with_salt(&final_name, &mut cur, Some(salt.as_str()))
+                .map(|h| h.version == 2 && common::validate_header(&h).is_ok())
+                .unwrap_or(false)
+        })
+        .map(|(i, _)| i)
+        .collect())
+}
+
+/// Finds which candidate salt opens a pack and returns the opened pack.
+/// `index` in the result is the position in `salt_candidates`.
+pub fn discover_and_open(fname: &str, salt_candidates: &[String]) -> Result<(SaltMatch, OpenPack), Error> {
+    for i in header_candidates(fname, salt_candidates)? {
+        if let Ok(pack) = OpenPack::open(fname, Some(&salt_candidates[i])) {
+            return Ok((
+                SaltMatch {
+                    salt: salt_candidates[i].clone(),
+                    index: Some(i),
+                },
+                pack,
+            ));
         }
     }
-
     Err(Error::msg(
         "No matching salt found. The file may be corrupted, renamed, or use an unknown salt.",
     ))
+}
+
+/// Finds which candidate salt opens a pack. `index` in the result is the
+/// position in `salt_candidates`.
+pub fn discover_salt(fname: &str, salt_candidates: &[String]) -> Result<SaltMatch, Error> {
+    discover_and_open(fname, salt_candidates).map(|(m, _)| m)
 }
 
 /// Tries salts from salt_keys.json, then any extra custom salts.

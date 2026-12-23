@@ -71,10 +71,8 @@ pub fn scan(paths: &[String], salts: &[String]) -> Scan {
     let mut failures = Vec::new();
     for path in paths {
         let file_name = file_name_of(path);
-        let opened = salt_discovery::discover_salt(path, salts).and_then(|salt| {
-            let p = OpenPack::open(path, Some(&salt.salt))?;
-            Ok((salt, p.entries.into_iter().map(|e| e.name).collect::<Vec<_>>()))
-        });
+        let opened = salt_discovery::discover_and_open(path, salts)
+            .map(|(salt, p)| (salt, p.entries.into_iter().map(|e| e.name).collect::<Vec<_>>()));
         match opened {
             Ok((salt, names)) => packs.push(ScannedPack {
                 path: path.clone(),
@@ -210,24 +208,24 @@ fn failures_note(failures: &[(String, String)]) -> Option<String> {
 
 pub struct MatchPlan {
     pub salt: SaltMatch,
-    pub style: PathStyle,
     /// normalized name -> exact official name
     pub renames: HashMap<String, String>,
     pub report: Vec<String>,
 }
 
-/// Works out the salt, separators and exact spelling a mod needs so the game
-/// uses it in place of the official files it replaces.
+/// Works out the salt and exact spelling for a mod from the official packs
+/// holding the files it replaces. Separators are left to the caller: official
+/// packs store '/', while packs made on Windows (most working mods) store '\'.
 pub fn plan_match(our_names: &[String], package_dir: &str, salts: &[String]) -> Result<MatchPlan, Error> {
     let s = official_scan(package_dir, salts)?;
     let idx = official_index(&s.packs);
 
     let mut matched: Vec<(String, usize, String)> = Vec::new();
-    let mut new_files: Vec<String> = Vec::new();
+    let mut new_files = 0usize;
     for n in our_names {
         match idx.get(&normalize_name(n)) {
             Some((pi, exact)) => matched.push((n.clone(), *pi, exact.clone())),
-            None => new_files.push(n.clone()),
+            None => new_files += 1,
         }
     }
     if matched.is_empty() {
@@ -238,6 +236,7 @@ pub fn plan_match(our_names: &[String], package_dir: &str, salts: &[String]) -> 
         )));
     }
 
+    // Group by salt; use the salt that covers the most files.
     let mut by_salt: BTreeMap<String, Vec<&(String, usize, String)>> = BTreeMap::new();
     for m in &matched {
         by_salt
@@ -245,32 +244,9 @@ pub fn plan_match(our_names: &[String], package_dir: &str, salts: &[String]) -> 
             .or_default()
             .push(m);
     }
-    if by_salt.len() > 1 {
-        let mut msg = String::from(
-            "These files come from official packs with different salts, so no single pack can replace them all. Split them into one mod per salt:\n",
-        );
-        for group in by_salt.values() {
-            let p = &s.packs[group[0].1];
-            msg.push_str(&format!("  {}:\n", p.salt.label()));
-            for (n, pi, _) in group.iter().take(10) {
-                msg.push_str(&format!("    {}  (from {})\n", n, s.packs[*pi].file_name));
-            }
-            if group.len() > 10 {
-                msg.push_str(&format!("    ... and {} more\n", group.len() - 10));
-            }
-        }
-        return Err(Error::msg(msg));
-    }
-
-    let salt = s.packs[matched[0].1].salt.clone();
-    let style = style_of(matched.iter().map(|m| &m.2))
-        .or_else(|| {
-            let packs: HashSet<usize> = matched.iter().map(|m| m.1).collect();
-            style_of(packs.iter().flat_map(|i| s.packs[*i].names.iter()))
-        })
-        .ok_or_else(|| {
-            Error::msg("The official files mix '/' and '\\' separators; pick one with --salt-from and --backslash-paths instead.")
-        })?;
+    let mut groups: Vec<_> = by_salt.into_values().collect();
+    groups.sort_by_key(|g| std::cmp::Reverse(g.len()));
+    let salt = s.packs[groups[0][0].1].salt.clone();
 
     let mut per_pack: BTreeMap<usize, usize> = BTreeMap::new();
     for m in &matched {
@@ -278,7 +254,7 @@ pub fn plan_match(our_names: &[String], package_dir: &str, salts: &[String]) -> 
     }
     let renames: HashMap<String, String> = matched
         .iter()
-        .map(|(n, _, exact)| (normalize_name(n), exact.clone()))
+        .map(|(n, _, exact)| (normalize_name(n), exact.replace('\\', "/")))
         .collect();
     let respelled = matched
         .iter()
@@ -292,27 +268,33 @@ pub fn plan_match(our_names: &[String], package_dir: &str, salts: &[String]) -> 
             our_names.len(),
             pack_counts(&s.packs, &per_pack)
         ),
-        format!("Salt: {} (same as those packs)", salt.label()),
-        format!("Paths: {} (same as those files)", style.describe()),
+        format!("Salt: {} (from those packs)", salt.label()),
     ];
+    if groups.len() > 1 {
+        let others: Vec<String> = groups[1..]
+            .iter()
+            .map(|g| {
+                let mut packs: Vec<&str> = g.iter().map(|m| s.packs[m.1].file_name.as_str()).collect();
+                packs.dedup();
+                format!("{} files from {} ({})", g.len(), packs.join(", "), s.packs[g[0].1].salt.label())
+            })
+            .collect();
+        report.push(format!(
+            "Note: the replaced files come from packs with {} different salts; using the most common one. Others: {}",
+            groups.len(),
+            others.join("; ")
+        ));
+    }
     if respelled > 0 {
         report.push(format!("Using the official letter case for {} files", respelled));
     }
-    if !new_files.is_empty() {
-        report.push(format!(
-            "{} files are not in any official pack; they are packed as new files with the same salt and separators",
-            new_files.len()
-        ));
+    if new_files > 0 {
+        report.push(format!("{} files are not in any official pack (new files)", new_files));
     }
     if let Some(note) = failures_note(&s.failures) {
         report.push(note);
     }
-    Ok(MatchPlan {
-        salt,
-        style,
-        renames,
-        report,
-    })
+    Ok(MatchPlan { salt, renames, report })
 }
 
 /// Salt and separator style of an existing pack, for `pack --salt-from`.
@@ -410,22 +392,34 @@ pub fn run_overrides(package_dir: &str, salts: &[String], details: bool) -> Resu
         if official > 0 && !c.new_files.is_empty() {
             println!("  {} new files not in any official pack", c.new_files.len());
         }
-        for (pi, n) in &c.salt_mismatch {
-            println!(
-                "  WARNING: {} files replace {}, which uses {}. In-game testing showed the game ignores replacements packed with a different salt.",
-                n,
-                s.packs[*pi].file_name,
-                s.packs[*pi].salt.label()
-            );
-        }
-        if !c.separator_mismatch.is_empty() {
-            let (ours, theirs) = &c.separator_mismatch[0];
-            println!(
-                "  WARNING: {} paths use different separators than the official files (e.g. {} vs {})",
-                c.separator_mismatch.len(),
-                ours,
-                theirs
-            );
+        if overridden > 0 {
+            let replaced_packs = c.per_pack.len();
+            let differing = c.salt_mismatch.len();
+            if differing == 0 {
+                println!("  Salt: same as all {} replaced official packs", replaced_packs);
+            } else {
+                let mut salts: Vec<String> = c
+                    .salt_mismatch
+                    .keys()
+                    .map(|pi| s.packs[*pi].salt.label())
+                    .collect();
+                salts.sort();
+                salts.dedup();
+                println!(
+                    "  Salt: differs from {} of {} replaced official packs (they use {})",
+                    differing,
+                    replaced_packs,
+                    salts.join(", ")
+                );
+            }
+            if let Some(style) = style_of(cp.names.iter()) {
+                let note = match (c.separator_mismatch.is_empty(), style) {
+                    (true, _) => "",
+                    (false, PathStyle::Backslash) => " (official files use '/')",
+                    (false, _) => " (official files use '\\')",
+                };
+                println!("  Paths: {}{}", style.describe(), note);
+            }
         }
         if !c.case_mismatch.is_empty() {
             println!("  Note: {} paths differ from the official files only in letter case", c.case_mismatch.len());
@@ -621,22 +615,22 @@ pub fn run_verify(
                     pack_counts(&s.packs, &c.per_pack)
                 ));
             } else {
-                for (pi, n) in &c.salt_mismatch {
-                    ck.fail(format!(
-                        "{} files replace {}, which uses {}; this pack uses {}. In-game testing showed the game ignores replacements with a different salt.",
-                        n,
-                        s.packs[*pi].file_name,
-                        s.packs[*pi].salt.label(),
-                        found.label()
-                    ));
-                }
+                let packs: Vec<String> = c
+                    .salt_mismatch
+                    .keys()
+                    .map(|pi| format!("{} ({})", s.packs[*pi].file_name, s.packs[*pi].salt.label()))
+                    .collect();
+                ck.warn(format!(
+                    "salt differs from {} of {} official packs it replaces: {}. One in-game test was fixed by matching the replaced pack's salt, but many working mods use one salt for everything.",
+                    c.salt_mismatch.len(),
+                    c.per_pack.len(),
+                    sample(&packs)
+                ));
             }
-            if c.separator_mismatch.is_empty() {
-                ck.pass("separators match the official files".into());
-            } else {
+            if !c.separator_mismatch.is_empty() {
                 let (ours, theirs) = &c.separator_mismatch[0];
-                ck.fail(format!(
-                    "{} paths use different separators than the official files (e.g. {} vs {})",
+                ck.info(format!(
+                    "{} paths use different separators than the official files (e.g. {} vs {}); packs made on Windows normally use '\\'",
                     c.separator_mismatch.len(),
                     ours,
                     theirs

@@ -90,11 +90,13 @@ mabi-pack2 list -i D:\Mabinogi\package\data_00000.it
 mabi-pack2 list -i D:\Mabinogi\package
 ```
 
-**Pack a mod that replaces official files (recommended):**
+**Pack a mod that replaces official files:**
 ```bash
-mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --match-official D:\Mabinogi\package
+mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --match-official D:\Mabinogi\package --backslash-paths
 ```
-This finds the official `data_*.it` packs holding each file and copies their salt, path separators and exact spelling. In-game testing showed the game ignores a replacement packed with a different salt, and official salts can change with game updates, so re-run it after an update. Files from packs with different salts can't share one pack; the command lists them so you can split the mod.
+This finds the official `data_*.it` packs holding each file and copies their salt and exact letter case. If the files come from packs with different salts, it uses the most common salt and lists the others. Path separators follow `--backslash-paths` (packs made on Windows use `\`); official packs store `/`.
+
+Whether the game requires a replacement to use the same salt as the pack it replaces is unclear. In one in-game test a mod was ignored until it was repacked with the replaced pack's salt, but popular mod sets use a single salt for every pack. Matching the salt is the safer choice; official salts can change with game updates, so re-run it after an update.
 
 **Pack with the salt (and separators) of an existing pack:**
 ```bash
@@ -105,7 +107,7 @@ mabi-pack2 pack -i D:\mods\zoom -o zoom_69.it --salt-from D:\Mabinogi\package\da
 ```bash
 mabi-pack2 verify -i zoom_69.it --build D:\mods\zoom --official D:\Mabinogi\package
 ```
-Checks the file name, that every path is safe and under `data/`, that every file decrypts and decompresses, that the contents match the build folder byte for byte, and that the salt and separators match the official files being replaced. Exits with code 1 on failure. It can't prove the game will use the pack; that still needs an in-game test.
+Checks the file name, that every path is safe and under `data/`, that every file decrypts and decompresses, and that the contents match the build folder byte for byte; any of these failing exits with code 1. With `--official` it also warns when the salt differs from the official packs being replaced and notes separator differences. It can't prove the game will use the pack; that still needs an in-game test.
 
 **See what installed mods replace and where they collide:**
 ```bash
@@ -134,7 +136,7 @@ When creating a new `.it` file, keep these requirements in mind:
 - **The input folder must contain `data/` directly, or exactly one folder that contains `data/`.**
   - Both work: `data/sound/chick.wav` or `test/data/sound/chick.wav`
   - With the wrapper form, the wrapper is not stored: archive paths still begin with `data/`.
-- Archive paths use the host's separator by default (`/` on macOS and Linux, `\` on Windows). Use `--backslash-paths` to store `\`, or let `--match-official` / `--salt-from` copy the style of the pack you are replacing.
+- Archive paths use the host's separator by default (`/` on macOS and Linux, `\` on Windows). Use `--backslash-paths` to store `\`, or `--salt-from` to copy another pack's style. Packs made on Windows, including most working mods, use `\`; official packs use `/`.
 - `.DS_Store`, `._*`, `Thumbs.db` and `desktop.ini` are skipped.
 - The pack is written to `<name>.it.partial` and renamed when finished, so a failed pack never leaves a broken file behind.
 
