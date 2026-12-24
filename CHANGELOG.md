@@ -22,4 +22,3 @@
 - `list` and `extract` now process folders in file-name order, the inferred load order, so later packs overwrite earlier ones when extracting.
 - `pack` prints the file count, salt label and separator style when it finishes.
 - Salt discovery reads each pack's header once instead of reopening the file for every salt, which is faster on network shares.
-- Use the `/Volumes/T7` workspace for the local macOS pack helpers while keeping the official package input on Synology Drive.
